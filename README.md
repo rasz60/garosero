@@ -11,6 +11,15 @@ npm test           # 생성기·한글 조합·경제·닉네임 테스트
 npm run build:ait  # dist 빌드 후 garosero.ait 생성
 ```
 
+## GitHub Pages 미리보기
+
+`.github/workflows/pages.yml`이 모든 브랜치 push마다 테스트와 빌드를 돌리고, `main`에 push되면 GitHub Pages에 배포해요.
+
+- 처음 한 번: 저장소 Settings → Pages → Source를 **GitHub Actions**로 바꿔 주세요.
+- 주소: `https://rasz60.github.io/garosero/`
+- 서버 랭킹까지 보려면 Settings → Secrets and variables → Actions → **Variables**에 `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`를 넣어 주세요 (공개 값이라 Secrets가 아니어도 돼요).
+- Pages는 토스 밖이라 광고는 가짜 화면, 저장은 브라우저 localStorage로 동작해요.
+
 ## 환경 변수 (`.env`, `.env.example` 참고)
 
 | 이름 | 설명 |
