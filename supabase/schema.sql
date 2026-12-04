@@ -150,7 +150,7 @@ declare
 begin
   if not exists (select 1 from profiles where user_key = p_key) then return 'no_profile'; end if;
   if (select count(*) from user_puzzles where author_key = p_key and status = 'pending') >= 5 then return 'too_many'; end if;
-  if jsonb_array_length(p_entries) < 3 or jsonb_array_length(p_entries) > 8 then return 'invalid'; end if;
+  if jsonb_array_length(p_entries) < 3 or jsonb_array_length(p_entries) > 12 then return 'invalid'; end if;
   insert into user_puzzles (author_key, lang, title, entries, layout)
     values (p_key, p_lang, left(coalesce(nullif(trim(p_title), ''), '이름 없는 퍼즐'), 20), p_entries, p_layout)
     returning id into new_id;

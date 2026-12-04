@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useNav } from '../App';
+import { HomeButton } from '../components/HomeButton';
 import { Decor, useUi } from '../components/ui';
 import { api } from '../lib/api';
 import { levelOf } from '../lib/economy';
@@ -45,9 +46,13 @@ export default function Settings() {
   return (
     <div className="screen dark">
       <Decor />
-      <h1 className="h1 extrude-dark" style={{ padding: '20px 20px 0', textAlign: 'center' }}>
-        설정
-      </h1>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '20px 20px 0' }}>
+        <HomeButton />
+        <h1 className="h1 extrude-dark" style={{ flex: 1, textAlign: 'center' }}>
+          설정
+        </h1>
+        <span style={{ width: 44 }} />
+      </div>
 
       <div style={{ padding: '20px 20px 24px', display: 'flex', flexDirection: 'column', gap: 24 }}>
         <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>

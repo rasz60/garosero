@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useNav } from '../App';
+import { useBackInterceptor, useNav } from '../App';
+import { HomeButton } from '../components/HomeButton';
 import { CoinPill, Icon, useUi } from '../components/ui';
 import { generatePuzzle } from '../game/generator';
 import { EN_ROWS, KO_ROWS, SHIFT, compose } from '../game/hangul';
@@ -37,7 +38,10 @@ export default function Play({ lang, userPuzzleId }: Props) {
   const [play, setPlay] = useState<ActivePlay | null>(() => (isUser ? null : state.active[lang] ?? null));
   const [sel, setSel] = useState(0);
   const [tab, setTab] = useState<Dir>('a');
-  const [keys, setKeys] = useState<string[]>([]);
+  // 선택한 단어의 칸별 입력 (확정된 칸은 비워 둬요), 커서 칸, 커서 칸에서 조합 중인 자판
+  const [draft, setDraft] = useState<string[]>([]);
+  const [pos, setPos] = useState(0);
+  const [buf, setBuf] = useState<string[]>([]);
   const [shift, setShift] = useState(false);
   const [sec, setSec] = useState(play?.elapsed ?? 0);
   const finished = useRef(false);
@@ -69,8 +73,17 @@ export default function Play({ lang, userPuzzleId }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // 퍼즐을 열면 첫 미완성 단어의 첫 빈칸에서 시작해요 (이어 풀기 포함)
   useEffect(() => {
-    if (play) setTab(play.puzzle.words[sel]?.dir ?? 'a');
+    if (!play) return;
+    const j = play.solved[0] ? nextUnsolved(play.solved, 0) : 0;
+    const w = play.puzzle.words[j];
+    const rv = new Set(play.revealed);
+    setSel(j);
+    setTab(w.dir);
+    setDraft(new Array(w.cells.length).fill(''));
+    setBuf([]);
+    setPos(Math.max(0, w.cells.findIndex((k) => !rv.has(k))));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [play?.puzzle.id]);
 
@@ -95,25 +108,85 @@ export default function Play({ lang, userPuzzleId }: Props) {
 
   const puzzle: Puzzle | undefined = play?.puzzle;
   const word = puzzle?.words[sel];
-  const typed = useMemo(() => Array.from(lang === 'ko' ? compose(keys) : keys.join('')), [keys, lang]);
+  const revealed = useMemo(() => new Set(play?.revealed ?? []), [play?.revealed]);
+
+  // 단어를 바꾸거나 칸이 확정되면 커서를 첫 빈칸으로
+  const firstOpen = (j: number, rv: Set<number>, from = 0) => {
+    const cells = puzzle?.words[j]?.cells ?? [];
+    for (let i = from; i < cells.length; i++) if (!rv.has(cells[i])) return i;
+    return -1;
+  };
+
+  const homeConfirm = {
+    title: '홈으로 갈까요?',
+    body: isUser ? '풀던 내용은 저장되지 않아요.' : '지금 입력 중인 답은 지워져요. 맞힌 단어는 저장돼서 이어서 풀 수 있어요.',
+  };
+  useBackInterceptor(() => {
+    void ui.confirm({ ...homeConfirm, ok: '홈으로', cancel: '계속하기' }).then((yes) => yes && nav.reset({ name: 'home' }));
+    return true;
+  });
 
   if (!play || !puzzle || !word) return <div className="screen dark" />;
 
-  const revealed = new Set(play.revealed);
+  const resetDraft = (j: number, rv: Set<number>) => {
+    setDraft(new Array(puzzle.words[j].cells.length).fill(''));
+    setBuf([]);
+    setPos(Math.max(0, firstOpen(j, rv)));
+  };
+
+  /** 지금 단어의 답 (확정 칸 + 입력 칸). 빈칸이 있으면 null */
+  const answer = (): string | null => {
+    const out = word.cells.map((k, i) => (revealed.has(k) ? puzzle.grid[k]! : draft[i] ?? ''));
+    return out.every(Boolean) ? out.join('') : null;
+  };
+
+  /** 정답이면 칸을 확정한 새 상태, 아니면 null */
+  const judge = (base: ActivePlay): ActivePlay | null => {
+    const t = answer();
+    if (t === null || t !== word.word) return null;
+    const rv = new Set(base.revealed);
+    word.cells.forEach((k) => rv.add(k));
+    const solved = puzzle.words.map((o, j) => base.solved[j] || j === sel || o.cells.every((k) => rv.has(k)));
+    return { ...base, revealed: Array.from(rv), solved };
+  };
+
+  /** 다른 단어로 옮겨요. 다 채운 답은 채점하고, 덜 채운 답은 지워져요. */
   const select = (j: number) => {
+    if (j === sel) return;
+    let base = play;
+    if (j !== sel && !play.solved[sel] && answer() !== null) {
+      const next = judge(play);
+      if (next) {
+        haptic('success');
+        ui.toast(`정답! +${ECONOMY.pointsPerWord}점`);
+        base = next;
+        setPlay(next);
+        if (next.solved.every(Boolean)) return finish(next);
+        persist({ ...next, elapsed: sec });
+      } else {
+        haptic('error');
+        ui.toast('아쉬워요, 다시!', true);
+      }
+    }
     setSel(j);
-    setKeys([]);
     setTab(puzzle.words[j].dir);
+    resetDraft(j, new Set(base.revealed));
   };
 
   const update = (next: ActivePlay, solvedNow: boolean) => {
     setPlay(next);
-    setKeys([]);
+    const rv = new Set(next.revealed);
     if (next.solved.every(Boolean)) return finish(next);
     if (solvedNow) {
       const j = nextUnsolved(next.solved, sel);
       setSel(j);
       setTab(puzzle.words[j].dir);
+      resetDraft(j, rv);
+    } else {
+      // 힌트로 열린 칸은 입력에서 빼고 커서를 빈칸으로
+      setDraft((d) => d.map((v, i) => (rv.has(word.cells[i]) ? '' : v)));
+      setBuf([]);
+      if (rv.has(word.cells[pos])) setPos(Math.max(0, firstOpen(sel, rv, pos) >= 0 ? firstOpen(sel, rv, pos) : firstOpen(sel, rv)));
     }
     persist({ ...next, elapsed: sec });
   };
@@ -135,19 +208,16 @@ export default function Play({ lang, userPuzzleId }: Props) {
 
   const submit = () => {
     if (play.solved[sel]) return;
-    const t = typed.join('');
-    if (!t) return ui.toast('글자를 입력해 주세요', true);
-    if (t !== word.word) {
+    if (answer() === null) return ui.toast('빈칸을 모두 채워 주세요', true);
+    const next = judge(play);
+    if (!next) {
       haptic('error');
-      setKeys([]);
+      resetDraft(sel, revealed);
       return ui.toast('아쉬워요, 다시!', true);
     }
     haptic('success');
-    const rv = new Set(play.revealed);
-    word.cells.forEach((k) => rv.add(k));
-    const solved = puzzle.words.map((o, j) => play.solved[j] || j === sel || o.cells.every((k) => rv.has(k)));
     ui.toast(`정답! +${ECONOMY.pointsPerWord}점`);
-    update({ ...play, revealed: Array.from(rv), solved }, true);
+    update(next, true);
   };
 
   const hint = async () => {
@@ -168,15 +238,83 @@ export default function Play({ lang, userPuzzleId }: Props) {
     update({ ...play, revealed: Array.from(rv), solved, hintsUsed: play.hintsUsed + 1 }, solved[sel]);
   };
 
+  const open = (i: number) => i >= 0 && i < word.cells.length && !revealed.has(word.cells[i]);
+  const nextOpen = (from: number) => {
+    for (let i = from; i < word.cells.length; i++) if (open(i)) return i;
+    return -1;
+  };
+  const prevOpen = (from: number) => {
+    for (let i = from; i >= 0; i--) if (open(i)) return i;
+    return -1;
+  };
+
   const press = (k: string) => {
     haptic('tickWeak');
     if (k === '⇧') return setShift((v) => !v);
+    if (play.solved[sel] || !open(pos)) return;
     const key = shift && SHIFT[k] ? SHIFT[k] : k;
-    const next = [...keys, key];
-    const t = Array.from(lang === 'ko' ? compose(next) : next.join(''));
-    if (t.length > word.chars.length) return;
-    setKeys(next);
     setShift(false);
+    const d = draft.slice();
+    if (lang === 'en') {
+      d[pos] = key;
+      setDraft(d);
+      const np = nextOpen(pos + 1);
+      if (np >= 0) setPos(np);
+      return;
+    }
+    // 한글: 커서 칸에서 조합하다가 다음 음절로 넘어가면 다음 빈칸으로 이동
+    const next = [...buf, key];
+    const s = Array.from(compose(next));
+    if (s.length <= 1) {
+      d[pos] = s[0] ?? '';
+      setDraft(d);
+      setBuf(next);
+      return;
+    }
+    const np = nextOpen(pos + 1);
+    if (np < 0) return; // 마지막 칸이라 더 넣을 자리가 없어요
+    let cut = next.length - 1;
+    while (cut > 0 && compose(next.slice(cut)) !== s.slice(1).join('')) cut--;
+    d[pos] = compose(next.slice(0, cut));
+    d[np] = s.slice(1).join('');
+    setDraft(d);
+    setPos(np);
+    setBuf(next.slice(cut));
+  };
+
+  const erase = () => {
+    haptic('tickWeak');
+    if (play.solved[sel]) return;
+    const d = draft.slice();
+    if (buf.length > 1) {
+      const b = buf.slice(0, -1);
+      d[pos] = compose(b);
+      setBuf(b);
+    } else if (d[pos]) {
+      d[pos] = '';
+      setBuf([]);
+    } else {
+      const p = prevOpen(pos - 1);
+      if (p < 0) return;
+      d[p] = '';
+      setPos(p);
+      setBuf([]);
+    }
+    setDraft(d);
+  };
+
+  const tapCell = (k: number) => {
+    const i = word.cells.indexOf(k);
+    const hits = puzzle.words.map((o, j) => (o.cells.includes(k) ? j : -1)).filter((j) => j >= 0);
+    // 지금 단어의 빈칸을 누르면 커서만 옮겨요 (같은 칸을 다시 누르면 교차 단어로)
+    if (i >= 0 && !play.solved[sel] && open(i) && (i !== pos || hits.length === 1)) {
+      setPos(i);
+      setBuf([]);
+      return;
+    }
+    const cands = hits.filter((j) => j !== sel);
+    if (cands.length === 0) return;
+    select(cands.find((j) => puzzle.words[j].dir === tab) ?? cands[0]);
   };
 
   const newPuzzle = async () => {
@@ -190,7 +328,9 @@ export default function Play({ lang, userPuzzleId }: Props) {
     const fresh = { puzzle: p, revealed: [], solved: p.words.map(() => false), hintsUsed: 0, elapsed: 0 };
     setPlay(fresh);
     setSel(0);
-    setKeys([]);
+    setDraft(new Array(p.words[0].cells.length).fill(''));
+    setBuf([]);
+    setPos(0);
     setSec(0);
     setTab(p.words[0].dir);
   };
@@ -204,9 +344,7 @@ export default function Play({ lang, userPuzzleId }: Props) {
   return (
     <div className="screen dark" style={{ height: '100dvh', overflow: 'hidden' }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '12px 20px 6px', gap: 8 }}>
-        <button type="button" className="btn btn-dark sm" style={{ height: 38 }} onClick={newPuzzle} disabled={isUser}>
-          {isUser ? '풀어봐' : '새 문제'}
-        </button>
+        <HomeButton confirm={homeConfirm} />
         <div className="display" style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 16, fontWeight: 600 }} aria-label={`걸린 시간 ${mmss(sec)}`}>
           {Icon.clock()}
           {mmss(sec)}
@@ -235,19 +373,17 @@ export default function Play({ lang, userPuzzleId }: Props) {
             if (ch === null) return <div key={k} className="cell hole" aria-hidden="true" />;
             const i = selCells.get(k);
             const on = i !== undefined;
-            const t = on && !play.solved[sel] ? typed[i] : undefined;
-            const letter = t ?? (revealed.has(k) ? ch : '');
+            const t = on && !play.solved[sel] && !revealed.has(k) ? draft[i] : undefined;
+            const letter = t || (revealed.has(k) ? ch : '');
+            const cur = on && i === pos && !play.solved[sel] && !revealed.has(k);
             return (
               <button
                 key={k}
                 type="button"
-                className={`cell${on ? ' on' : ''}${t ? ' typed' : ''}`}
+                className={`cell${on ? ' on' : ''}${t ? ' typed' : ''}${cur ? ' cur' : ''}`}
                 style={{ fontSize: lang === 'ko' ? 'min(5.6vw, 22px)' : 'min(4.4vw, 17px)' }}
                 aria-label={`${puzzle.numbers[k] ? puzzle.numbers[k] + '번 ' : ''}칸${letter ? ' ' + letter : ''}`}
-                onClick={() => {
-                  const hits = puzzle.words.map((o, j) => (o.cells.includes(k) ? j : -1)).filter((j) => j >= 0);
-                  select(hits.length > 1 && hits[0] === sel ? hits[1] : hits[0]);
-                }}
+                onClick={() => tapCell(k)}
               >
                 {puzzle.numbers[k] ? <span className="num">{puzzle.numbers[k]}</span> : null}
                 {letter}
@@ -266,6 +402,11 @@ export default function Play({ lang, userPuzzleId }: Props) {
             세로
           </button>
         </div>
+        {!isUser ? (
+          <button type="button" className="btn btn-dark sm" style={{ height: 44 }} onClick={newPuzzle}>
+            새 문제
+          </button>
+        ) : null}
       </div>
       <div className="scroll" style={{ padding: '8px 20px 6px', display: 'flex', flexDirection: 'column', gap: 2 }}>
         {puzzle.words.map((o, j) =>
@@ -295,7 +436,7 @@ export default function Play({ lang, userPuzzleId }: Props) {
           <button type="button" className="key" style={{ flex: 1.3, maxWidth: 'none', fontSize: 14, fontWeight: 800, color: 'var(--coin)', background: '#2a2410' }} onClick={hint} disabled={isUser}>
             힌트 {isUser ? '-' : hintsLeft}
           </button>
-          <button type="button" className="key" style={{ flex: 1, maxWidth: 'none' }} aria-label="지우기" onClick={() => setKeys((v) => v.slice(0, -1))}>
+          <button type="button" className="key" style={{ flex: 1, maxWidth: 'none' }} aria-label="지우기" onClick={erase}>
             {Icon.backspace()}
           </button>
           <button type="button" className="btn btn-lime" style={{ flex: 2.4, height: 46, borderRadius: 10, fontSize: 16 }} onClick={submit}>

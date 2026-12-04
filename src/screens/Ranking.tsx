@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useNav } from '../App';
+import { HomeButton } from '../components/HomeButton';
 import { Decor, Icon } from '../components/ui';
 import { api, type RankKind, type RankRow, type RankScope } from '../lib/api';
 
@@ -34,9 +35,13 @@ export default function Ranking() {
     <div className="screen dark" style={{ height: '100dvh' }}>
       <Decor />
       <div style={{ padding: '20px 20px 0', display: 'flex', flexDirection: 'column', gap: 14 }}>
-        <h1 className="h1 extrude-dark" style={{ textAlign: 'center' }}>
-          랭킹
-        </h1>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+          <HomeButton />
+          <h1 className="h1 extrude-dark" style={{ flex: 1, textAlign: 'center' }}>
+            랭킹
+          </h1>
+          <span style={{ width: 44 }} />
+        </div>
         <div className="seg">
           <button type="button" aria-pressed={kind === 'score'} onClick={() => setKind('score')}>
             점수 랭킹

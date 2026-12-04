@@ -38,10 +38,25 @@ npm run build:ait  # dist 빌드 후 garosero.ait 생성
 
 ## 구조
 
-- `src/game/` — 단어 은행(`bank.ts`), 퍼즐 생성기(`generator.ts`), 두벌식 조합(`hangul.ts`)
+- `src/game/` — 단어 은행(`bank.ts`), 퍼즐 생성기(`generator.ts`), 직접 배치 규칙(`placement.ts`), 두벌식 조합(`hangul.ts`)
 - `src/lib/` — 경제 규칙(`economy.ts`), 상태 저장(`store.tsx`), 서버 API(`api.ts`), 토스 SDK 래퍼(`platform.ts`), 닉네임 검사(`nickname.ts`)
 - `src/screens/` — 시작·닉네임·홈·플레이·클리어·랭킹·상점·풀어봐·설정
 - `supabase/schema.sql` — 테이블과 RPC
+
+## 퍼즐 규칙
+
+- 격자는 한국어·영어 모두 7×7, 한 퍼즐에 단어 8개 이상, 7개 가로줄과 7개 세로줄을 모두 써요.
+- 난이도는 단어 난이도로만 바뀌어요: Lv1–2 쉬운 단어, Lv3–6 중간 단어 우선, Lv7부터 어려운 단어 우선 (칸을 채우려고 쉬운 단어가 섞일 수 있어요).
+- 이어진 글자 2칸 이상은 반드시 단어여야 해서, 49칸을 전부 글자로 채우지는 않아요.
+
+## 풀어봐 검수
+
+사용자가 단어·단서를 쓰고 7×7 격자에 직접 배치해 검수를 요청하면 `user_puzzles`에 `pending`으로 저장돼요.
+운영자가 Supabase 대시보드 SQL Editor에서 승인/반려해요 (`supabase/schema.sql` 맨 아래 주석).
+
+```sql
+select id, title, lang, entries, created_at from user_puzzles where status = 'pending' order by created_at;
+```
 
 ## 경제 규칙
 
@@ -59,7 +74,7 @@ npm run build:ait  # dist 빌드 후 garosero.ait 생성
 - 익명 키(`getAnonymousKey`)는 클라이언트 값이라 서버에서 그대로 믿을 수 없어요. 서버 검증이 필요하면 `createAnonymousKeyAuthCode` 교환용 파트너 서버를 붙여야 해요.
 - 익명 키가 기기 변경·재설치 후에도 유지되는지는 확인하지 않았어요.
 - 보상형 광고 테스트 ID는 확인하지 못했어요. 콘솔에서 만든 광고 그룹 ID로 실기기에서 확인해 주세요.
-- 단어 은행(한국어 약 60개, 영어 약 50개)은 늘리고 단서를 검수해야 해요.
+- 단어 은행(한국어 372개, 영어 242개)의 단서를 출시 전에 검수해야 해요.
 - 앱인토스 콘솔에서 게임/비게임 분류를 확인해 주세요.
 
 ## 참고

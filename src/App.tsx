@@ -1,4 +1,5 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Loader } from './components/Loader';
 import { UiProvider, useUi } from './components/ui';
 import type { Lang } from './game/types';
 import { exitApp, getUserKey, onBack } from './lib/platform';
@@ -105,10 +106,25 @@ function Router() {
     window.scrollTo(0, 0);
   }, [nav?.route]);
 
-  if (!nav || !userKey) return <div className="screen dark" />;
+  // 화면이 바뀔 때마다 로딩을 최소 0.5초 보여 줘요 (그리기 전에 켜서 깜빡임 없이)
+  const [loading, setLoading] = useState<'on' | 'out' | 'off'>('on');
+  const route = nav?.route;
+  useLayoutEffect(() => {
+    if (!route) return;
+    setLoading('on');
+    const t1 = window.setTimeout(() => setLoading('out'), 500);
+    const t2 = window.setTimeout(() => setLoading('off'), 680);
+    return () => {
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+    };
+  }, [route]);
+
+  if (!nav || !userKey) return <Loader leaving={false} />;
   const r = nav.route;
   return (
     <NavCtx.Provider value={nav}>
+      {loading !== 'off' ? <Loader leaving={loading === 'out'} /> : null}
       {r.name === 'start' && <Start />}
       {r.name === 'nickname' && <Nickname />}
       {r.name === 'home' && <Home />}

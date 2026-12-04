@@ -1,12 +1,20 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useBackInterceptor, useNav } from '../App';
+import { HomeButton } from '../components/HomeButton';
 import { Decor, useUi } from '../components/ui';
-import { GRID_SIZE, layoutUserPuzzle, toChars } from '../game/generator';
-import type { Entry, Lang } from '../game/types';
+import { GRID_SIZE, puzzleFromPlacement, toChars } from '../game/generator';
+import { checkPlace, gridOf, isConnected, type Placed } from '../game/placement';
+import type { Dir, Entry, Lang } from '../game/types';
 import { api, type MyPuzzle, type PublicPuzzle } from '../lib/api';
 import { hasBannedWord } from '../lib/nickname';
 
-type Step = 'intro' | 'form' | 'mine' | 'browse';
+type Step = 'intro' | 'form' | 'place' | 'mine' | 'browse';
+const MAX_WORDS = 12;
+interface Spot {
+  sr: number;
+  sc: number;
+  dir: Dir;
+}
 interface Row extends Entry {
   id: number;
 }
@@ -19,12 +27,14 @@ const BADGE: Record<MyPuzzle['status'], [string, string, string]> = {
   rejected: ['반려', '#2e1614', '#ff8a80'],
 };
 
+const norm = (lang: Lang, w: string) => (lang === 'en' ? w.trim().toUpperCase() : w.replace(/\s+/g, ''));
+
 function validate(lang: Lang, rows: Row[]) {
   const errs: Record<number, string> = {};
   const seen = new Set<string>();
   const max = GRID_SIZE[lang];
   for (const r of rows) {
-    const w = lang === 'en' ? r.word.trim().toUpperCase() : r.word.replace(/\s+/g, '');
+    const w = norm(lang, r.word);
     if (!w) continue;
     const len = toChars(w).length;
     if (lang === 'ko' && !/^[가-힣]+$/.test(w)) errs[r.id] = '완성된 한글만 쓸 수 있어요';
@@ -55,10 +65,21 @@ export default function Create() {
   const [mine, setMine] = useState<MyPuzzle[] | null>(null);
   const [list, setList] = useState<PublicPuzzle[] | null>(null);
   const [busy, setBusy] = useState(false);
+  // 배치: 단어(row id)별 놓은 자리, 지금 고른 단어와 미리보기 자리
+  const [spots, setSpots] = useState<Record<number, Spot>>({});
+  const [pick, setPick] = useState<number | null>(null);
+  const [anchor, setAnchor] = useState<{ sr: number; sc: number } | null>(null);
+  const [pdir, setPdir] = useState<Dir>('a');
+
+  const dirty = !!title.trim() || rows.some((r) => r.word.trim() || r.clue.trim());
+  const leaveConfirm = { title: '만들던 문제가 사라져요', body: '홈으로 가면 지금까지 쓴 단어와 배치가 저장되지 않아요.' };
 
   useBackInterceptor(() => {
     if (step === 'intro') return false;
-    setStep('intro');
+    if (step === 'place') setStep('form');
+    else if (step === 'form' && dirty) {
+      void ui.confirm({ ...leaveConfirm, ok: '나가기', cancel: '계속 만들기' }).then((yes) => yes && setStep('intro'));
+    } else setStep('intro');
     return true;
   });
 
@@ -75,11 +96,77 @@ export default function Create() {
   const ok = v.count && v.words && v.clues && title.trim().length >= 2;
   const setRow = (id: number, k: keyof Entry, val: string) => setRows((rs) => rs.map((r) => (r.id === id ? { ...r, [k]: val } : r)));
 
+  const size = GRID_SIZE[lang];
+  const filled = v.filled;
+  const wordOf = (r: Row) => norm(lang, r.word);
+  /** 놓인 단어들 (row 순서). 입력이 바뀐 단어는 자리를 다시 정해야 해요 */
+  const placed = useMemo(() => {
+    const out: (Placed & { id: number })[] = [];
+    for (const r of filled) {
+      const sp = spots[r.id];
+      if (!sp) continue;
+      const chars = toChars(wordOf(r));
+      const cells = chars.map((_, i) => (sp.sr + (sp.dir === 'd' ? i : 0)) * size + sp.sc + (sp.dir === 'a' ? i : 0));
+      out.push({ id: r.id, word: wordOf(r), chars, clue: r.clue.trim(), dir: sp.dir, cells });
+    }
+    return out;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filled.map((r) => r.id + wordOf(r) + r.clue).join(), spots, size]);
+  const pickRow = filled.find((r) => r.id === pick) ?? null;
+  const others = placed.filter((w) => w.id !== pick);
+  const preview = pickRow && anchor ? checkPlace(size, others, toChars(wordOf(pickRow)), anchor.sr, anchor.sc, pdir) : null;
+  const allPlaced = filled.length > 0 && placed.length === filled.length;
+  const connected = isConnected(placed);
+
+  const goPlace = () => {
+    if (!ok) return;
+    // 단어가 바뀌어 규칙에 안 맞게 된 자리는 다시 놓도록 비워요
+    const keep: Record<number, Spot> = {};
+    const acc: Placed[] = [];
+    for (const r of filled) {
+      const sp = spots[r.id];
+      if (!sp) continue;
+      const c = checkPlace(size, acc, toChars(wordOf(r)), sp.sr, sp.sc, sp.dir);
+      if (c.ok || (acc.length > 0 && c.reason === '다른 단어와 한 글자 이상 겹쳐야 해요')) {
+        keep[r.id] = sp;
+        acc.push({ word: wordOf(r), chars: toChars(wordOf(r)), clue: r.clue, dir: sp.dir, cells: c.cells });
+      }
+    }
+    setSpots(keep);
+    setPick(filled.find((r) => !keep[r.id])?.id ?? null);
+    setAnchor(null);
+    setStep('place');
+  };
+
+  const tapGrid = (k: number) => {
+    if (!pickRow) return ui.toast('먼저 아래에서 놓을 단어를 골라 주세요', true);
+    const sr = Math.floor(k / size);
+    const sc = k % size;
+    // 같은 칸을 다시 누르면 방향을 바꿔요
+    if (anchor && anchor.sr === sr && anchor.sc === sc) setPdir((d) => (d === 'a' ? 'd' : 'a'));
+    else setAnchor({ sr, sc });
+  };
+
+  const putDown = () => {
+    if (!pickRow || !anchor || !preview?.ok) return;
+    const next = { ...spots, [pickRow.id]: { ...anchor, dir: pdir } };
+    setSpots(next);
+    setAnchor(null);
+    setPick(filled.find((r) => !next[r.id])?.id ?? null);
+  };
+
+  const takeOut = (id: number) => {
+    const next = { ...spots };
+    delete next[id];
+    setSpots(next);
+    setPick(id);
+    setAnchor(null);
+  };
+
   const submit = async () => {
-    if (!ok || busy) return;
-    const entries: Entry[] = v.filled.map((r) => ({ word: lang === 'en' ? r.word.trim().toUpperCase() : r.word.replace(/\s+/g, ''), clue: r.clue.trim() }));
-    const layout = layoutUserPuzzle(lang, entries);
-    if (!layout) return ui.toast('단어들이 서로 겹치지 않아 격자에 다 들어가지 않아요. 같은 글자가 있는 단어로 바꿔 보세요', true);
+    if (!ok || !allPlaced || !connected || busy) return;
+    const entries: Entry[] = filled.map((r) => ({ word: wordOf(r), clue: r.clue.trim() }));
+    const layout = puzzleFromPlacement(lang, size, placed.map(({ id: _id, ...w }) => w));
     setBusy(true);
     const r = await api.submitPuzzle(nav.userKey, lang, title.trim(), entries, layout);
     setBusy(false);
@@ -87,6 +174,7 @@ export default function Create() {
     ui.toast('검수를 요청했어요! 결과는 내 문제에서 볼 수 있어요');
     setRows([blank(), blank(), blank()]);
     setTitle('');
+    setSpots({});
     setStep('mine');
   };
 
@@ -104,11 +192,19 @@ export default function Create() {
   return (
     <div className="screen dark" style={{ height: '100dvh' }}>
       <Decor />
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '20px 20px 0', minHeight: 58 }}>
-        <h1 className="h1 extrude-dark">{step === 'form' ? '문제 만들기' : step === 'mine' ? '내가 만든 문제' : step === 'browse' ? '다른 사람 문제' : '풀어봐'}</h1>
-        {step !== 'intro' ? (
+      <div style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '20px 20px 0', minHeight: 58 }}>
+        <HomeButton confirm={(step === 'form' || step === 'place') && dirty ? leaveConfirm : undefined} />
+        <h1 className="h1 extrude-dark" style={{ flex: 1 }}>
+          {step === 'form' ? '문제 만들기' : step === 'place' ? '퍼즐 배치' : step === 'mine' ? '내가 만든 문제' : step === 'browse' ? '다른 사람 문제' : '풀어봐'}
+        </h1>
+        {step === 'mine' || step === 'browse' ? (
           <button type="button" className="btn btn-dark sm" style={{ height: 38 }} onClick={() => setStep('intro')}>
             처음으로
+          </button>
+        ) : null}
+        {step === 'place' ? (
+          <button type="button" className="btn btn-dark sm" style={{ height: 38 }} onClick={() => setStep('form')}>
+            단어 고치기
           </button>
         ) : null}
       </div>
@@ -129,7 +225,7 @@ export default function Create() {
             낱말퍼즐!
           </div>
           <div className="muted" style={{ marginTop: 10, fontSize: 15, textAlign: 'center', lineHeight: 1.5 }}>
-            단어와 단서만 넣으면 격자는 자동으로 짜여요.
+            단어와 단서를 정하고, 격자에 직접 배치해요.
             <br />
             다른 사람이 풀 때마다 코인을 받아요.
           </div>
@@ -160,7 +256,7 @@ export default function Create() {
             </label>
             <input id="ptitle" className="input" placeholder="문제 제목 (예: 여름 낱말 모음)" maxLength={20} value={title} onChange={(e) => setTitle(e.target.value)} />
             <div className="muted" style={{ fontSize: 13 }}>
-              단어 3~8개 · {lang === 'ko' ? '한글 2~7자' : '영어 2~9자'} · 서로 같은 글자가 있어야 격자에 교차돼요
+              단어 3~{MAX_WORDS}개 · {lang === 'ko' ? '한글 2~7자' : '영어 2~7자'} · 다음 단계에서 7×7 격자에 직접 배치해요
             </div>
             {rows.map((r, i) => (
               <div key={r.id} className="card" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 8, outline: v.errs[r.id] ? '1.5px solid #ff8a80' : 'none' }}>
@@ -185,7 +281,7 @@ export default function Create() {
                 {v.errs[r.id] ? <div style={{ fontSize: 12, fontWeight: 600, color: '#ff8a80' }}>{v.errs[r.id]}</div> : null}
               </div>
             ))}
-            {rows.length < 8 ? (
+            {rows.length < MAX_WORDS ? (
               <button type="button" className="btn btn-dark block" style={{ height: 48, borderRadius: 14 }} onClick={() => setRows((rs) => [...rs, blank()])}>
                 + 단어 추가
               </button>
@@ -207,8 +303,87 @@ export default function Create() {
             </div>
           </div>
           <div style={{ padding: '10px 20px 24px' }}>
-            <button type="button" className={`btn block ${ok ? 'btn-lime' : 'btn-off'}`} style={{ height: 58 }} disabled={!ok || busy} onClick={submit}>
-              {busy ? '보내는 중…' : '검수 요청하기'}
+            <button type="button" className={`btn block ${ok ? 'btn-lime' : 'btn-off'}`} style={{ height: 58 }} disabled={!ok} onClick={goPlace}>
+              다음: 퍼즐 배치하기 →
+            </button>
+          </div>
+        </>
+      ) : null}
+
+      {step === 'place' ? (
+        <>
+          <div className="scroll" style={{ padding: '12px 20px 8px', display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div className="board" style={{ gridTemplateColumns: `repeat(${size}, minmax(0, 1fr))`, maxWidth: 340, width: '100%', margin: '0 auto' }}>
+              {gridOf(size, others).g.map((ch, k) => {
+                const pi = preview ? preview.cells.indexOf(k) : -1;
+                const pv = pi >= 0 && pickRow ? toChars(wordOf(pickRow))[pi] : null;
+                const isAnchor = anchor && anchor.sr * size + anchor.sc === k;
+                const letter = pv ?? ch ?? '';
+                const cls = pv ? (preview!.ok ? 'cell on' : 'cell bad') : ch ? 'cell' : 'cell blank';
+                return (
+                  <button key={k} type="button" className={`${cls}${isAnchor ? ' cur' : ''}`} style={{ fontSize: lang === 'ko' ? 'min(5vw, 20px)' : 'min(4.4vw, 17px)' }} aria-label={`${Math.floor(k / size) + 1}행 ${(k % size) + 1}열${letter ? ' ' + letter : ''}`} onClick={() => tapGrid(k)}>
+                    {letter}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div style={{ display: 'flex', gap: 8 }}>
+              <div className="seg" style={{ flex: 1 }}>
+                <button type="button" aria-pressed={pdir === 'a'} onClick={() => setPdir('a')} style={{ height: 40 }}>
+                  가로 →
+                </button>
+                <button type="button" aria-pressed={pdir === 'd'} onClick={() => setPdir('d')} style={{ height: 40 }}>
+                  세로 ↓
+                </button>
+              </div>
+              <button type="button" className={`btn sm ${preview?.ok ? 'btn-lime' : 'btn-off'}`} style={{ height: 48, minWidth: 92 }} disabled={!preview?.ok} onClick={putDown}>
+                놓기
+              </button>
+            </div>
+            <div style={{ fontSize: 13, fontWeight: 600, minHeight: 18, color: preview && !preview.ok ? '#ff8a80' : 'var(--muted)' }}>
+              {!pickRow
+                ? allPlaced
+                  ? connected
+                    ? '모든 단어를 놓았어요. 검수를 요청해 보세요!'
+                    : '모든 단어가 겹치는 칸으로 하나로 이어져야 해요'
+                  : '아래에서 놓을 단어를 골라 주세요'
+                : !anchor
+                  ? `'${wordOf(pickRow)}'의 첫 글자가 들어갈 칸을 눌러 주세요 (같은 칸을 또 누르면 방향이 바뀌어요)`
+                  : preview && !preview.ok
+                    ? preview.reason
+                    : '이 자리에 놓을 수 있어요'}
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              {filled.map((r) => {
+                const isPlaced = !!spots[r.id] && placed.some((w) => w.id === r.id);
+                const on = pick === r.id;
+                return (
+                  <div key={r.id} className="row-card" style={{ minHeight: 54, padding: '8px 12px', outline: on ? '2px solid var(--lime)' : 'none' }}>
+                    <button type="button" style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2, background: 'none', border: 0, color: 'inherit', textAlign: 'left', padding: 0 }} onClick={() => !isPlaced && (setPick(r.id), setAnchor(null))} disabled={isPlaced}>
+                      <span style={{ fontSize: 16, fontWeight: 800 }}>{wordOf(r)}</span>
+                      <span className="muted" style={{ fontSize: 12, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                        {r.clue}
+                      </span>
+                    </button>
+                    {isPlaced ? (
+                      <button type="button" className="btn btn-dark sm" style={{ height: 36 }} onClick={() => takeOut(r.id)}>
+                        빼기
+                      </button>
+                    ) : (
+                      <span className="badge" style={{ background: on ? '#232a12' : '#1f232c', color: on ? 'var(--lime)' : 'var(--muted)' }}>
+                        {on ? '놓는 중' : '대기'}
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+          <div style={{ padding: '10px 20px 24px' }}>
+            <button type="button" className={`btn block ${allPlaced && connected ? 'btn-lime' : 'btn-off'}`} style={{ height: 58 }} disabled={!allPlaced || !connected || busy} onClick={submit}>
+              {busy ? '보내는 중…' : allPlaced ? '검수 요청하기' : `단어를 모두 놓아 주세요 (${placed.length}/${filled.length})`}
             </button>
           </div>
         </>

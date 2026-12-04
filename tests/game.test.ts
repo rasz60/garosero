@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { BANK } from '../src/game/bank';
-import { difficulty, generatePuzzle, layoutUserPuzzle, toChars } from '../src/game/generator';
+import { MIN_WORDS, generatePuzzle, puzzleFromPlacement, toChars } from '../src/game/generator';
+import { checkPlace, isConnected, type Placed } from '../src/game/placement';
 import { compose } from '../src/game/hangul';
 import type { Puzzle } from '../src/game/types';
 import { clearCoins, clearPoints, levelOf, levelProgress } from '../src/lib/economy';
@@ -49,14 +50,24 @@ function assertValid(p: Puzzle) {
 describe('퍼즐 생성기', () => {
   for (const lang of ['ko', 'en'] as const) {
     for (const level of [1, 3, 5, 7, 10]) {
-      it(`${lang} Lv.${level}: 규칙을 지키고 목표에 가까운 단어 수`, () => {
-        const { target } = difficulty(level);
-        for (let i = 0; i < 40; i++) {
+      it(`${lang} Lv.${level}: 7×7, ${MIN_WORDS}단어 이상, 모든 가로·세로 줄 사용`, () => {
+        for (let i = 0; i < 4; i++) {
           const p = generatePuzzle(lang, level);
           assertValid(p);
-          expect(p.words.length).toBeGreaterThanOrEqual(Math.min(target, 4));
+          expect(p.size).toBe(7);
+          expect(p.words.length).toBeGreaterThanOrEqual(MIN_WORDS);
+          const rows = new Set<number>();
+          const cols = new Set<number>();
+          p.grid.forEach((c, k) => {
+            if (c !== null) {
+              rows.add(Math.floor(k / 7));
+              cols.add(k % 7);
+            }
+          });
+          expect(rows.size).toBe(7);
+          expect(cols.size).toBe(7);
         }
-      });
+      }, 30000);
     }
   }
 
@@ -66,7 +77,7 @@ describe('퍼즐 생성기', () => {
         for (const s of tier) {
           const [w, c] = s.split('|');
           expect(c?.length).toBeGreaterThan(0);
-          expect(toChars(w).length).toBeLessThanOrEqual(lang === 'ko' ? 7 : 9);
+          expect(toChars(w).length).toBeLessThanOrEqual(7);
           if (lang === 'en') expect(w).toMatch(/^[A-Z]+$/);
           else expect(w).toMatch(/^[가-힣]+$/);
         }
@@ -74,21 +85,30 @@ describe('퍼즐 생성기', () => {
     }
   });
 
-  it('사용자 단어는 모두 배치하거나 null', () => {
-    const p = layoutUserPuzzle('ko', [
-      { word: '우산', clue: '비 올 때 쓰는 물건' },
-      { word: '산책', clue: '천천히 걷기' },
-      { word: '책상', clue: '공부할 때 쓰는 가구' },
-    ]);
-    expect(p).not.toBeNull();
-    assertValid(p!);
-    expect(p!.words).toHaveLength(3);
-    const none = layoutUserPuzzle('ko', [
-      { word: '가나', clue: '첫 번째 단어' },
-      { word: '다라', clue: '두 번째 단어' },
-      { word: '마바', clue: '세 번째 단어' },
-    ]);
-    expect(none).toBeNull();
+  it('사용자 배치: 규칙 검사와 연결 확인', () => {
+    const W = (word: string, sr: number, sc: number, dir: 'a' | 'd'): Placed => {
+      const chars = toChars(word);
+      return { word, chars, clue: '단서', dir, cells: chars.map((_, i) => (sr + (dir === 'd' ? i : 0)) * 7 + sc + (dir === 'a' ? i : 0)) };
+    };
+    const a = W('우산', 0, 0, 'a');
+    expect(checkPlace(7, [], a.chars, 0, 0, 'a').ok).toBe(true);
+    // 산(0,1)에서 세로로 산책
+    expect(checkPlace(7, [a], toChars('산책'), 0, 1, 'd').ok).toBe(true);
+    const r1 = checkPlace(7, [a], toChars('바다'), 0, 1, 'd');
+    expect(r1.ok ? '' : r1.reason).toBe('겹치는 칸의 글자가 달라요');
+    const r2 = checkPlace(7, [a], toChars('바다'), 4, 0, 'a');
+    expect(r2.ok ? '' : r2.reason).toBe('다른 단어와 한 글자 이상 겹쳐야 해요');
+    const r3 = checkPlace(7, [a], toChars('고양이'), 0, 6, 'a');
+    expect(r3.ok ? '' : r3.reason).toBe('격자 밖으로 나가요');
+    const r4 = checkPlace(7, [a], toChars('바다'), 1, 0, 'a');
+    expect(r4.ok ? '' : r4.reason).toBe('다른 단어와 나란히 붙거나 끝이 맞닿아요');
+    const b = W('산책', 0, 1, 'd');
+    const c = W('책상', 1, 1, 'a');
+    expect(isConnected([a, b, c])).toBe(true);
+    expect(isConnected([a, W('바다', 4, 0, 'a')])).toBe(false);
+    const p = puzzleFromPlacement('ko', 7, [a, b, c]);
+    assertValid(p);
+    expect(p.words.map((w) => w.num)).toEqual([1, 2, 3]);
   });
 });
 

@@ -1,3 +1,4 @@
+import { HomeButton } from '../components/HomeButton';
 import { useState, type ReactNode } from 'react';
 import { CoinPill, Decor, Icon, useUi } from '../components/ui';
 import { ECONOMY } from '../lib/economy';
@@ -91,8 +92,9 @@ export default function Shop() {
   return (
     <div className="screen light" style={{ height: '100dvh' }}>
       <Decor />
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '20px 20px 0' }}>
-        <h1 className="h1 extrude-light">상점</h1>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '20px 20px 0' }}>
+        <HomeButton tone="light" />
+        <h1 className="h1 extrude-light" style={{ flex: 1 }}>상점</h1>
         <CoinPill coins={state.coins} />
       </div>
       <div className="seg" style={{ margin: '16px 20px 0' }}>
